@@ -1,0 +1,65 @@
+# Core data processing
+pandas>=1.5.0,<2.3.0  # Avoid 2.3.0+ which requires Python 3.11
+numpy>=1.21.0
+python-dotenv>=0.19.0
+
+# Database connectivity
+pymysql>=1.0.2
+sshtunnel>=0.4.0
+paramiko>=2.8.0,<3.0.0  # Pin compatible version for sshtunnel
+
+# AWS integration
+boto3>=1.26.0
+botocore>=1.29.0
+
+# LLM Integration
+openai>=1.0.0
+
+# Sentiment analysis and NLP
+transformers>=4.25.0
+torch>=1.13.0
+nltk>=3.8
+spacy>=3.4.0
+scikit-learn>=1.1.0
+textblob>=0.17.1
+vaderSentiment>=3.3.2
+
+# Topic modeling and clustering
+gensim>=4.2.0
+umap-learn>=0.5.3
+hdbscan>=0.8.29
+
+# Visualization and Dashboard
+matplotlib>=3.6.0
+seaborn>=0.12.0
+plotly>=5.11.0
+bokeh>=3.0.0
+wordcloud>=1.9.0
+streamlit>=1.28.0
+
+# Time series analysis
+statsmodels>=0.13.0
+prophet>=1.1.4
+
+# Anomaly detection
+pyod>=1.0.6
+# Note: Isolation Forest is included in scikit-learn
+
+# Emotion detection
+# emotion>=0.1.2  # Alternative: use transformers emotion model instead
+
+# Additional utilities
+tqdm>=4.64.0
+joblib>=1.2.0
+requests>=2.28.0
+# Note: pathlib and hashlib are built-in Python modules
+
+# Development and testing
+jupyter>=1.0.0
+pytest>=7.0.0
+black>=22.0.0
+flake8>=5.0.0
+
+# Optional: If you need GPU acceleration for transformers
+# torch-audio>=0.13.0
+# torch-vision>=0.14.0

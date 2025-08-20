@@ -1,0 +1,27 @@
+# Add these additional packages to requirements.txt if needed
+
+# Streamlit components for enhanced dashboard
+streamlit-folium>=0.13.0
+streamlit-plotly-events>=0.0.6
+
+# Additional NLP models (optional, uncomment if needed)
+en-core-web-sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.4.1/en_core_web_sm-3.4.1-py3-none-any.whl
+
+# Geospatial analysis
+folium>=0.14.0
+geopandas>=0.11.0
+
+# Time series forecasting
+fbprophet>=0.7.1
+
+# Enhanced anomaly detection
+scikit-learn>=1.1.0
+isolation-forest>=0.1.2
+
+# Better clustering
+leiden>=0.4.0
+
+# GPU acceleration (uncomment if you have CUDA)
+# torch>=1.13.0+cu117
+# torchvision>=0.14.0+cu117
+# torchaudio>=0.13.0+cu117
