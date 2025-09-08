@@ -54,8 +54,8 @@ def load_data():
     try:
         df = pd.read_csv("analysis_results/reviews_with_analysis.csv")
         
-        # Only load and merge property names if 'name' column doesn't exist
-        if 'name' not in df.columns:
+        # Always try to merge node_name data if it doesn't exist
+        if 'node_name' not in df.columns:
             try:
                 # load tables    
                 property_df = pd.read_csv("00_data/track_customer_reviews.csv")[['domain', 'unit_id', 'node_id']]
@@ -63,9 +63,17 @@ def load_data():
                 
                 nodes_df = pd.read_csv("00_data/track_node_details.csv")[['domain', 'id', 'node_name']].rename(columns={'id': 'node_id'})
                 
-                # Join tables
+                # Join tables to add node_name
                 df = df.merge(property_df, on=['domain', 'unit_id'], how='left')
                 df = df.merge(nodes_df, on=['domain', 'node_id'], how='left')
+            except Exception as e:
+                st.warning(f"Could not load node data: {e}")
+        
+        # Only load and merge property names if 'name' column doesn't exist
+        if 'name' not in df.columns:
+            try:
+                # This code is for property names, separate from node names
+                st.info("Loading property names...")
             except Exception as e:
                 st.warning(f"Could not load property names: {e}")
         
@@ -91,15 +99,34 @@ def create_filters(df):
     else:
         selected_domain = 'All'
     
-    # Property filter (new) - filtered by domain
-    if 'name' in df.columns:
+    # Node Name filter (new) - filtered by domain
+    if 'node_name' in df.columns:
         if selected_domain == 'All':
-            # Show all properties when all domains are selected
-            available_properties = df['name'].dropna().unique()
+            # Show all node names when all domains are selected
+            available_nodes = df['node_name'].dropna().unique()
         else:
-            # Filter properties by selected domain
-            available_properties = df[df['domain'] == selected_domain]['name'].dropna().unique()
+            # Filter node names by selected domain
+            available_nodes = df[df['domain'] == selected_domain]['node_name'].dropna().unique()
         
+        nodes = ['All'] + sorted(available_nodes.tolist())
+        selected_node = st.sidebar.selectbox("Node Name", nodes, placeholder="Filter by node")
+    else:
+        selected_node = 'All'
+    
+    # Property filter (new) - filtered by domain and node_name
+    if 'name' in df.columns:
+        # Start with all data
+        property_filter_df = df.copy()
+        
+        # Apply domain filter if selected
+        if selected_domain != 'All':
+            property_filter_df = property_filter_df[property_filter_df['domain'] == selected_domain]
+        
+        # Apply node filter if selected
+        if selected_node != 'All' and 'node_name' in property_filter_df.columns:
+            property_filter_df = property_filter_df[property_filter_df['node_name'] == selected_node]
+        
+        available_properties = property_filter_df['name'].dropna().unique()
         properties = ['All'] + sorted(available_properties.tolist())
         selected_property = st.sidebar.selectbox("Property", properties, placeholder="Filter by property")
     else:
@@ -174,6 +201,7 @@ def create_filters(df):
     
     return {
         'domain': selected_domain,
+        'node_name': selected_node,
         'property': selected_property,
         'sentiment': selected_sentiment,
         'sentiment_column': sentiment_column,
@@ -190,6 +218,9 @@ def apply_filters(df, filters):
     
     if filters['domain'] != 'All' and 'domain' in filtered_df.columns:
         filtered_df = filtered_df[filtered_df['domain'] == filters['domain']]
+    
+    if filters['node_name'] != 'All' and 'node_name' in filtered_df.columns:
+        filtered_df = filtered_df[filtered_df['node_name'] == filters['node_name']]
     
     if filters['property'] != 'All' and 'name' in filtered_df.columns:
         filtered_df = filtered_df[filtered_df['name'] == filters['property']]
@@ -249,9 +280,18 @@ def dashboard_tab(df):
         if 'name' in df.columns:
             property_count = df['name'].nunique()
             st.metric("Properties 🏢", property_count)
-        elif 'domain' in df.columns:
-            domain_count = df['domain'].nunique()
-            st.metric("Domains 🌐", domain_count)
+        else:
+            # Show both domain and node counts when property names aren't available
+            if 'domain' in df.columns and 'node_name' in df.columns:
+                domain_count = df['domain'].nunique()
+                node_count = df['node_name'].nunique()
+                st.metric("Domains & Nodes 🌐", f"{domain_count} / {node_count}")
+            elif 'domain' in df.columns:
+                domain_count = df['domain'].nunique()
+                st.metric("Domains 🌐", domain_count)
+            elif 'node_name' in df.columns:
+                node_count = df['node_name'].nunique()
+                st.metric("Nodes 🏢", node_count)
 
     with col3:
         avg_rating = df['star_rating'].mean() if 'star_rating' in df.columns else 0
@@ -363,6 +403,49 @@ def dashboard_tab(df):
             else:
                 st.info("Sentiment score data not available for domain analysis")
     
+    # Node analysis (new)
+    if 'node_name' in df.columns:
+        st.subheader("Node Analysis")
+        col1, col2 = st.columns(2)
+        
+        with col1:
+            # Reviews by node
+            node_counts = df['node_name'].value_counts().sort_values(ascending=True)
+            fig_nodes = px.bar(
+                x=node_counts.values,
+                y=node_counts.index,
+                orientation='h',
+                title="Reviews by Node",
+                labels={'x': 'Number of Reviews', 'y': 'Node Name'}
+            )
+            st.plotly_chart(fig_nodes, use_container_width=True)
+        
+        with col2:
+            # Sentiment by node
+            score_column = None
+            if 'ensemble_sentiment_score' in df.columns:
+                score_column = 'ensemble_sentiment_score'
+            elif 'llm_sentiment_score' in df.columns:
+                score_column = 'llm_sentiment_score'
+                
+            if score_column:
+                node_sentiment = df.groupby('node_name')[score_column].mean().sort_values(ascending=True)
+                fig_node_sentiment = px.bar(
+                    x=node_sentiment.values,
+                    y=node_sentiment.index,
+                    orientation='h',
+                    color_continuous_midpoint=0,
+                    range_color=[-1, 1],
+                    title="Average Sentiment by Node",
+                    color=node_sentiment.values,
+                    color_continuous_scale=['red', 'yellow', 'green'],
+                    labels={'x': 'Average Sentiment Score', 'y': 'Node Name'}
+                )
+                fig_node_sentiment.add_vline(x=0, line_dash="dash", line_color="gray")
+                st.plotly_chart(fig_node_sentiment, use_container_width=True)
+            else:
+                st.info("Sentiment score data not available for node analysis")
+    
     # Time series charts
     if 'review_date' in df.columns and df['review_date'].notna().any():
         st.subheader("Trends Over Time")
@@ -464,7 +547,7 @@ def reviews_tab(df):
     st.header("Reviews Analysis")
     
     # Summary metrics
-    col1, col2, col3, col4 = st.columns(4)
+    col1, col2, col3, col4, col5 = st.columns(5)
     
     with col1:
         st.metric("Total Reviews", len(df))
@@ -485,6 +568,11 @@ def reviews_tab(df):
         if 'domain' in df.columns:
             domain_count = df['domain'].nunique()
             st.metric("Domains", domain_count)
+    
+    with col5:
+        if 'node_name' in df.columns:
+            node_count = df['node_name'].nunique()
+            st.metric("Nodes", node_count)
     
     # Sentiment by domain (updated from channel)
     if 'domain' in df.columns:
@@ -510,6 +598,31 @@ def reviews_tab(df):
                 }
             )
             st.plotly_chart(fig_domain, use_container_width=True)
+    
+    # Sentiment by node (new)
+    if 'node_name' in df.columns:
+        sentiment_column = None
+        if 'ensemble_sentiment' in df.columns:
+            sentiment_column = 'ensemble_sentiment'
+        elif 'llm_overall_sentiment' in df.columns:
+            sentiment_column = 'llm_overall_sentiment'
+            
+        if sentiment_column:
+            st.subheader("Sentiment by Node")
+            
+            node_sentiment = df.groupby(['node_name', sentiment_column]).size().unstack(fill_value=0)
+            node_sentiment_pct = node_sentiment.div(node_sentiment.sum(axis=1), axis=0) * 100
+            
+            fig_node = px.bar(
+                node_sentiment_pct,
+                title="Sentiment Distribution by Node (%)",
+                color_discrete_map={
+                    'positive': '#2ca02c',
+                    'negative': '#d62728',
+                    'neutral': '#ff7f0e'
+                }
+            )
+            st.plotly_chart(fig_node, use_container_width=True)
     
     # # LLM vs Ensemble Sentiment comparison (new)
     # if 'llm_sentiment_score' in df.columns and 'ensemble_sentiment_score' in df.columns:
@@ -638,6 +751,11 @@ def reviews_tab(df):
     display_columns = ['review_date', 'public_review', 'star_rating']
     if 'name' in df.columns:
         display_columns.insert(1, 'name')
+    elif 'node_name' in df.columns and 'domain' in df.columns:
+        display_columns.insert(1, 'node_name')
+        display_columns.insert(2, 'domain')
+    elif 'node_name' in df.columns:
+        display_columns.insert(1, 'node_name')
     elif 'domain' in df.columns:
         display_columns.insert(1, 'domain')
     
@@ -785,6 +903,7 @@ def sentences_tab(df):
         review_date = row['review_date'] if 'review_date' in row else None
         unit_name = row.get('name', row.get('unit_name', 'Unknown'))  # Use property name if available
         domain = row.get('domain', 'Unknown')
+        node_name = row.get('node_name', 'Unknown')
         
         for aspect in aspects:
             mentioned_col = f"{aspect}_mentioned"
@@ -807,6 +926,7 @@ def sentences_tab(df):
                         'text': review_text[:200] + "..." if len(review_text) > 200 else review_text,
                         'property': unit_name,
                         'domain': domain,
+                        'node_name': node_name,
                         'date': review_date,
                         'full_sentiment': sentiment
                     })
@@ -815,7 +935,7 @@ def sentences_tab(df):
         sentences_df = pd.DataFrame(sentences_data)
         
         # Topic filter
-        col1, col2, col3, col4 = st.columns(4)
+        col1, col2, col3, col4, col5 = st.columns(5)
         
         with col1:
             topic_filter = st.selectbox("Filter by Topic", ['All'] + list(sentences_df['topic'].unique()))
@@ -827,6 +947,9 @@ def sentences_tab(df):
             domain_filter = st.selectbox("Filter by Domain", ['All'] + list(sentences_df['domain'].unique()))
         
         with col4:
+            node_filter = st.selectbox("Filter by Node", ['All'] + list(sentences_df['node_name'].unique()))
+        
+        with col5:
             st.metric("Total Topic Mentions", len(sentences_df))
         
         # Apply filters
@@ -837,9 +960,11 @@ def sentences_tab(df):
             filtered_sentences = filtered_sentences[filtered_sentences['full_sentiment'] == sentiment_filter]
         if domain_filter != 'All':
             filtered_sentences = filtered_sentences[filtered_sentences['domain'] == domain_filter]
+        if node_filter != 'All':
+            filtered_sentences = filtered_sentences[filtered_sentences['node_name'] == node_filter]
         
         # Display table
-        display_columns = ['topic', 'tags_sentiments', 'text', 'property', 'domain', 'date']
+        display_columns = ['topic', 'tags_sentiments', 'text', 'property', 'node_name', 'domain', 'date']
         st.dataframe(filtered_sentences[display_columns], use_container_width=True)
         
         # Topic distribution chart
@@ -989,6 +1114,24 @@ def tags_tab(df):
                 labels={'x': 'Emotion', 'y': 'Domain', 'color': 'Count'}
             )
             st.plotly_chart(fig_heatmap, use_container_width=True)
+    
+    # Node-based tagging
+    if 'node_name' in df.columns:
+        st.subheader("Node-based Analysis")
+        
+        node_emotion = pd.crosstab(df['node_name'], df['primary_emotion']) if 'primary_emotion' in df.columns else None
+        
+        if node_emotion is not None:
+            # Node emotion heatmap
+            fig_heatmap_node = px.imshow(
+                node_emotion.values,
+                x=node_emotion.columns,
+                y=node_emotion.index,
+                aspect='auto',
+                title="Node vs Emotion Heatmap",
+                labels={'x': 'Emotion', 'y': 'Node Name', 'color': 'Count'}
+            )
+            st.plotly_chart(fig_heatmap_node, use_container_width=True)
     
     # Theme extraction from aspects
     st.subheader("Aspect-based Themes")
