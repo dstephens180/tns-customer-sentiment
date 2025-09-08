@@ -57,12 +57,15 @@ def load_data():
         # Only load and merge property names if 'name' column doesn't exist
         if 'name' not in df.columns:
             try:
-                # load property names    
-                property_df = pd.read_csv("00_data/track_customer_reviews.csv")[['domain', 'unit_id', 'name']]
+                # load tables    
+                property_df = pd.read_csv("00_data/track_customer_reviews.csv")[['domain', 'unit_id', 'node_id']]
                 property_df = property_df.drop_duplicates(subset=['domain', 'unit_id'])
                 
-                # Join with property names
+                nodes_df = pd.read_csv("00_data/track_node_details.csv")[['domain', 'id', 'node_name']].rename(columns={'id': 'node_id'})
+                
+                # Join tables
                 df = df.merge(property_df, on=['domain', 'unit_id'], how='left')
+                df = df.merge(nodes_df, on=['domain', 'node_id'], how='left')
             except Exception as e:
                 st.warning(f"Could not load property names: {e}")
         
@@ -237,16 +240,24 @@ def dashboard_tab(df):
     
     # Key metrics
     col1, col2, col3, col4, col5 = st.columns(5)
-    
+
     with col1:
         total_reviews = len(df)
-        st.metric("Total Reviews", total_reviews)
+        st.metric("Total Reviews 📋", total_reviews)
     
     with col2:
-        avg_rating = df['star_rating'].mean() if 'star_rating' in df.columns else 0
-        st.metric("Average Rating", f"{avg_rating:.2f}")
-    
+        if 'name' in df.columns:
+            property_count = df['name'].nunique()
+            st.metric("Properties 🏢", property_count)
+        elif 'domain' in df.columns:
+            domain_count = df['domain'].nunique()
+            st.metric("Domains 🌐", domain_count)
+
     with col3:
+        avg_rating = df['star_rating'].mean() if 'star_rating' in df.columns else 0
+        st.metric("Average Rating ⭐", f"{avg_rating:.2f}", "")
+
+    with col4:
         sentiment_column = None
         if 'ensemble_sentiment' in df.columns:
             sentiment_column = 'ensemble_sentiment'
@@ -255,64 +266,19 @@ def dashboard_tab(df):
             
         if sentiment_column:
             positive_pct = (df[sentiment_column] == 'positive').mean() * 100
-            st.metric("Positive Sentiment", f"{positive_pct:.1f}%")
+            st.metric("Positive Sentiment 😊", f"{positive_pct:.1f}%")
         else:
             st.metric("Positive Sentiment", "N/A")
     
-    with col4:
+    with col5:
         if sentiment_column:
             negative_pct = (df[sentiment_column] == 'negative').mean() * 100
-            st.metric("Negative Sentiment", f"{negative_pct:.1f}%")
+            st.metric("Negative Sentiment 😞", f"{negative_pct:.1f}%")
         else:
             st.metric("Negative Sentiment", "N/A")
-    
-    with col5:
-        score_column = None
-        if 'ensemble_sentiment_score' in df.columns:
-            score_column = 'ensemble_sentiment_score'
-        elif 'llm_sentiment_score' in df.columns:
-            score_column = 'llm_sentiment_score'
-            
-        if score_column:
-            avg_sentiment_score = df[score_column].mean()
-            st.metric("Avg Sentiment Score", f"{avg_sentiment_score:.3f}")
-        else:
-            st.metric("Avg Sentiment Score", "N/A")
-    
-    # Second row of metrics (new)
-    col1, col2, col3, col4, col5 = st.columns(5)
-    
-    with col1:
-        if 'name' in df.columns:
-            property_count = df['name'].nunique()
-            st.metric("Properties", property_count)
-        elif 'domain' in df.columns:
-            domain_count = df['domain'].nunique()
-            st.metric("Domains", domain_count)
-    
-    with col2:
-        if 'is_anomaly' in df.columns:
-            # Handle both boolean and string representations
-            anomaly_mask = (df['is_anomaly'] == True) | (df['is_anomaly'] == 'True') | (df['is_anomaly'] == 1)
-            anomaly_pct = anomaly_mask.mean() * 100
-            st.metric("Anomalous Reviews", f"{anomaly_pct:.1f}%")
-    
-    with col3:
-        if 'sentiment_rating_discrepancy' in df.columns:
-            discrepancy_avg = df['sentiment_rating_discrepancy'].mean()
-            st.metric("Avg Rating Discrepancy", f"{discrepancy_avg:.3f}")
-    
-    with col4:
-        if 'public_review_length' in df.columns:
-            avg_length = df['public_review_length'].mean()
-            st.metric("Avg Review Length", f"{avg_length:.0f} chars")
-    
-    with col5:
-        if 'primary_emotion' in df.columns:
-            emotion_diversity = df['primary_emotion'].nunique()
-            st.metric("Emotion Types", emotion_diversity)
-        else:
-            st.metric("Emotion Types", "N/A")
+
+
+
     
     # Charts row 1
     col1, col2 = st.columns(2)
@@ -361,7 +327,7 @@ def dashboard_tab(df):
         
         with col1:
             # Reviews by domain
-            domain_counts = df['domain'].value_counts()
+            domain_counts = df['domain'].value_counts().sort_values(ascending=True)
             fig_domains = px.bar(
                 x=domain_counts.values,
                 y=domain_counts.index,
@@ -380,11 +346,13 @@ def dashboard_tab(df):
                 score_column = 'llm_sentiment_score'
                 
             if score_column:
-                domain_sentiment = df.groupby('domain')[score_column].mean().sort_values(ascending=False)
+                domain_sentiment = df.groupby('domain')[score_column].mean().sort_values(ascending=True)
                 fig_domain_sentiment = px.bar(
                     x=domain_sentiment.values,
                     y=domain_sentiment.index,
                     orientation='h',
+                    color_continuous_midpoint=0,
+                    range_color=[-1, 1],
                     title="Average Sentiment by Domain",
                     color=domain_sentiment.values,
                     color_continuous_scale=['red', 'yellow', 'green'],
@@ -483,6 +451,8 @@ def dashboard_tab(df):
                 title="Average Sentiment by Aspect",
                 color=aspect_df['avg_sentiment'],
                 color_continuous_scale=['red', 'yellow', 'green'],
+                color_continuous_midpoint=0,
+                range_color=[-1, 1],
                 labels={'x': 'Aspect', 'y': 'Average Sentiment'}
             )
             fig_aspect_sentiment.add_hline(y=0, line_dash="dash", line_color="gray")
@@ -541,129 +511,129 @@ def reviews_tab(df):
             )
             st.plotly_chart(fig_domain, use_container_width=True)
     
-    # LLM vs Ensemble Sentiment comparison (new)
-    if 'llm_sentiment_score' in df.columns and 'ensemble_sentiment_score' in df.columns:
-        st.subheader("LLM vs Ensemble Sentiment Comparison")
+    # # LLM vs Ensemble Sentiment comparison (new)
+    # if 'llm_sentiment_score' in df.columns and 'ensemble_sentiment_score' in df.columns:
+    #     st.subheader("LLM vs Ensemble Sentiment Comparison")
         
-        col1, col2 = st.columns(2)
+    #     col1, col2 = st.columns(2)
         
-        with col1:
-            fig_comparison = px.scatter(
-                df,
-                x='llm_sentiment_score',
-                y='ensemble_sentiment_score',
-                color='ensemble_sentiment',
-                title="LLM vs Ensemble Sentiment Scores",
-                labels={'x': 'LLM Sentiment Score', 'y': 'Ensemble Sentiment Score'},
-                color_discrete_map={
-                    'positive': '#2ca02c',
-                    'negative': '#d62728',
-                    'neutral': '#ff7f0e'
-                }
-            )
-            # Add diagonal line
-            fig_comparison.add_shape(
-                type="line", x0=-1, y0=-1, x1=1, y1=1,
-                line=dict(dash="dash", color="gray")
-            )
-            st.plotly_chart(fig_comparison, use_container_width=True)
+    #     with col1:
+    #         fig_comparison = px.scatter(
+    #             df,
+    #             x='llm_sentiment_score',
+    #             y='ensemble_sentiment_score',
+    #             color='ensemble_sentiment',
+    #             title="LLM vs Ensemble Sentiment Scores",
+    #             labels={'x': 'LLM Sentiment Score', 'y': 'Ensemble Sentiment Score'},
+    #             color_discrete_map={
+    #                 'positive': '#2ca02c',
+    #                 'negative': '#d62728',
+    #                 'neutral': '#ff7f0e'
+    #             }
+    #         )
+    #         # Add diagonal line
+    #         fig_comparison.add_shape(
+    #             type="line", x0=-1, y0=-1, x1=1, y1=1,
+    #             line=dict(dash="dash", color="gray")
+    #         )
+    #         st.plotly_chart(fig_comparison, use_container_width=True)
         
-        with col2:
-            # Sentiment discrepancy analysis
-            if 'sentiment_rating_discrepancy' in df.columns:
-                fig_discrepancy = px.histogram(
-                    df,
-                    x='sentiment_rating_discrepancy',
-                    title="Sentiment-Rating Discrepancy Distribution",
-                    labels={'x': 'Discrepancy Score', 'y': 'Count'}
-                )
-                st.plotly_chart(fig_discrepancy, use_container_width=True)
+    #     with col2:
+    #         # Sentiment discrepancy analysis
+    #         if 'sentiment_rating_discrepancy' in df.columns:
+    #             fig_discrepancy = px.histogram(
+    #                 df,
+    #                 x='sentiment_rating_discrepancy',
+    #                 title="Sentiment-Rating Discrepancy Distribution",
+    #                 labels={'x': 'Discrepancy Score', 'y': 'Count'}
+    #             )
+    #             st.plotly_chart(fig_discrepancy, use_container_width=True)
     
-    # Anomaly detection insights (new)
-    if 'is_anomaly' in df.columns:
-        st.subheader("Anomaly Detection")
+    # # Anomaly detection insights (new)
+    # if 'is_anomaly' in df.columns:
+    #     st.subheader("Anomaly Detection")
         
-        col1, col2 = st.columns(2)
+    #     col1, col2 = st.columns(2)
         
-        with col1:
-            # Handle both boolean and string representations
-            anomaly_mask = (df['is_anomaly'] == True) | (df['is_anomaly'] == 'True') | (df['is_anomaly'] == 1)
-            anomaly_counts = anomaly_mask.value_counts()
+    #     with col1:
+    #         # Handle both boolean and string representations
+    #         anomaly_mask = (df['is_anomaly'] == True) | (df['is_anomaly'] == 'True') | (df['is_anomaly'] == 1)
+    #         anomaly_counts = anomaly_mask.value_counts()
             
-            # Create proper labels based on actual data
-            labels = []
-            for value in anomaly_counts.index:
-                if value:
-                    labels.append('Anomalous')
-                else:
-                    labels.append('Normal')
+    #         # Create proper labels based on actual data
+    #         labels = []
+    #         for value in anomaly_counts.index:
+    #             if value:
+    #                 labels.append('Anomalous')
+    #             else:
+    #                 labels.append('Normal')
             
-            fig_anomaly = px.pie(
-                values=anomaly_counts.values,
-                names=labels,
-                title="Normal vs Anomalous Reviews"
-            )
-            st.plotly_chart(fig_anomaly, use_container_width=True)
+    #         fig_anomaly = px.pie(
+    #             values=anomaly_counts.values,
+    #             names=labels,
+    #             title="Normal vs Anomalous Reviews"
+    #         )
+    #         st.plotly_chart(fig_anomaly, use_container_width=True)
         
-        with col2:
-            if 'anomaly_score' in df.columns:
-                fig_anomaly_score = px.histogram(
-                    df,
-                    x='anomaly_score',
-                    color='is_anomaly',
-                    title="Anomaly Score Distribution",
-                    labels={'x': 'Anomaly Score', 'y': 'Count'}
-                )
-                st.plotly_chart(fig_anomaly_score, use_container_width=True)
+    #     with col2:
+    #         if 'anomaly_score' in df.columns:
+    #             fig_anomaly_score = px.histogram(
+    #                 df,
+    #                 x='anomaly_score',
+    #                 color='is_anomaly',
+    #                 title="Anomaly Score Distribution",
+    #                 labels={'x': 'Anomaly Score', 'y': 'Count'}
+    #             )
+    #             st.plotly_chart(fig_anomaly_score, use_container_width=True)
     
-    # Sentiment vs Rating correlation
-    if 'star_rating' in df.columns:
-        sentiment_column = None
-        score_column = None
+    # # Sentiment vs Rating correlation
+    # if 'star_rating' in df.columns:
+    #     sentiment_column = None
+    #     score_column = None
         
-        if 'ensemble_sentiment' in df.columns:
-            sentiment_column = 'ensemble_sentiment'
-        elif 'llm_overall_sentiment' in df.columns:
-            sentiment_column = 'llm_overall_sentiment'
+    #     if 'ensemble_sentiment' in df.columns:
+    #         sentiment_column = 'ensemble_sentiment'
+    #     elif 'llm_overall_sentiment' in df.columns:
+    #         sentiment_column = 'llm_overall_sentiment'
             
-        if 'ensemble_sentiment_score' in df.columns:
-            score_column = 'ensemble_sentiment_score'
-        elif 'llm_sentiment_score' in df.columns:
-            score_column = 'llm_sentiment_score'
+    #     if 'ensemble_sentiment_score' in df.columns:
+    #         score_column = 'ensemble_sentiment_score'
+    #     elif 'llm_sentiment_score' in df.columns:
+    #         score_column = 'llm_sentiment_score'
             
-        if sentiment_column and score_column:
-            st.subheader("Sentiment vs Rating Analysis")
+    #     if sentiment_column and score_column:
+    #         st.subheader("Sentiment vs Rating Analysis")
             
-            col1, col2 = st.columns(2)
+    #         col1, col2 = st.columns(2)
             
-            with col1:
-                # Scatter plot
-                fig_scatter = px.scatter(
-                    df,
-                    x='star_rating',
-                    y=score_column,
-                    color=sentiment_column,
-                    title="Sentiment Score vs Star Rating",
-                    color_discrete_map={
-                        'positive': '#2ca02c',
-                        'negative': '#d62728',
-                        'neutral': '#ff7f0e'
-                    }
-                )
-                st.plotly_chart(fig_scatter, use_container_width=True)
+    #         with col1:
+    #             # Scatter plot
+    #             fig_scatter = px.scatter(
+    #                 df,
+    #                 x='star_rating',
+    #                 y=score_column,
+    #                 color=sentiment_column,
+    #                 title="Sentiment Score vs Star Rating",
+    #                 color_discrete_map={
+    #                     'positive': '#2ca02c',
+    #                     'negative': '#d62728',
+    #                     'neutral': '#ff7f0e'
+    #                 }
+    #             )
+    #             st.plotly_chart(fig_scatter, use_container_width=True)
             
-            with col2:
-                # Box plot
-                fig_box = px.box(
-                    df,
-                    x='star_rating',
-                    y=score_column,
-                    title="Sentiment Distribution by Rating"
-                )
-                st.plotly_chart(fig_box, use_container_width=True)
+    #         with col2:
+    #             # Box plot
+    #             fig_box = px.box(
+    #                 df,
+    #                 x='star_rating',
+    #                 y=score_column,
+    #                 title="Sentiment Distribution by Rating"
+    #             )
+    #             st.plotly_chart(fig_box, use_container_width=True)
     
     # Recent reviews table
-    st.subheader("Recent Reviews")
+    st.subheader("Most Recent Reviews")
     
     display_columns = ['review_date', 'public_review', 'star_rating']
     if 'name' in df.columns:
@@ -1091,157 +1061,105 @@ def tags_tab(df):
                 title="Aspect Sentiment Ratio (Positive/Total)",
                 labels={'x': 'Aspect', 'y': 'Positive Sentiment Ratio'},
                 color='Sentiment Ratio',
+                color_continuous_midpoint=0,
+                range_color=[-1, 1],
                 color_continuous_scale='RdYlGn'
             )
             fig_ratio.update_xaxes(tickangle=45)
             st.plotly_chart(fig_ratio, use_container_width=True)
-        
-        # Aspect details table
-        st.subheader("Aspect Details")
-        st.dataframe(theme_df, use_container_width=True)
+
     
-    # Anomaly tagging
-    if 'is_anomaly' in df.columns:
-        st.subheader("Anomaly Tags")
-        
-        anomaly_count = int(((df['is_anomaly'] == True) | (df['is_anomaly'] == 'True') | (df['is_anomaly'] == 1)).sum())
-        total_reviews = len(df)
-        anomaly_pct = (anomaly_count / total_reviews) * 100
-        
-        col1, col2, col3 = st.columns(3)
-        
-        with col1:
-            st.metric("Anomalous Reviews", anomaly_count)
-        
-        with col2:
-            st.metric("Anomaly Rate", f"{anomaly_pct:.2f}%")
-        
-        with col3:
-            if 'anomaly_score' in df.columns:
-                avg_anomaly_score = df['anomaly_score'].mean()
-                st.metric("Avg Anomaly Score", f"{avg_anomaly_score:.3f}")
-        
-        # Anomaly distribution by domain/emotion
-        if anomaly_count > 0:
-            col1, col2 = st.columns(2)
-            
-            with col1:
-                if 'domain' in df.columns:
-                    # Handle boolean values properly
-                    anomaly_mask = (df['is_anomaly'] == True) | (df['is_anomaly'] == 'True') | (df['is_anomaly'] == 1)
-                    anomaly_domain = df[anomaly_mask]['domain'].value_counts()
-                    fig_anomaly_domain = px.bar(
-                        x=anomaly_domain.index,
-                        y=anomaly_domain.values,
-                        title="Anomalies by Domain",
-                        labels={'x': 'Domain', 'y': 'Anomaly Count'}
-                    )
-                    st.plotly_chart(fig_anomaly_domain, use_container_width=True)
-            
-            with col2:
-                if 'primary_emotion' in df.columns:
-                    # Handle boolean values properly
-                    anomaly_mask = (df['is_anomaly'] == True) | (df['is_anomaly'] == 'True') | (df['is_anomaly'] == 1)
-                    anomaly_emotion = df[anomaly_mask]['primary_emotion'].value_counts()
-                    fig_anomaly_emotion = px.bar(
-                        x=anomaly_emotion.index,
-                        y=anomaly_emotion.values,
-                        title="Anomalies by Primary Emotion",
-                        labels={'x': 'Emotion', 'y': 'Anomaly Count'}
-                    )
-                    st.plotly_chart(fig_anomaly_emotion, use_container_width=True)
+    # Aspect Details and Keyword Extraction side by side
+    col1, col2 = st.columns(2)
     
-    # Tag extraction and keyword analysis
-    st.subheader("Keyword Extraction")
+    with col1:
+        # Aspect details table (moved here)
+        if theme_data:
+            st.subheader("Aspect Details")
+            st.dataframe(theme_df, use_container_width=True)
     
-    # TF-IDF based keyword extraction
-    if 'public_review' in df.columns and len(df) > 0:
-        try:
-            from sklearn.feature_extraction.text import TfidfVectorizer
-            from collections import Counter
-            import re
-            
-            # Clean and prepare text
-            reviews_text = df['public_review'].dropna().tolist()
-            
-            if len(reviews_text) > 0:
-                # Basic keyword extraction using TF-IDF
-                vectorizer = TfidfVectorizer(
-                    max_features=50,
-                    stop_words='english',
-                    ngram_range=(1, 2),
-                    min_df=2,
-                    max_df=0.8
-                )
+    with col2:
+        # Tag extraction and keyword analysis (moved here)
+        st.subheader("Keyword Extraction")
+        
+        # TF-IDF based keyword extraction
+        if 'public_review' in df.columns and len(df) > 0:
+            try:
+                from sklearn.feature_extraction.text import TfidfVectorizer
+                from collections import Counter
+                import re
                 
-                try:
-                    tfidf_matrix = vectorizer.fit_transform(reviews_text)
-                    feature_names = vectorizer.get_feature_names_out()
+                # Clean and prepare text
+                reviews_text = df['public_review'].dropna().tolist()
+                
+                if len(reviews_text) > 0:
+                    # Basic keyword extraction using TF-IDF
+                    vectorizer = TfidfVectorizer(
+                        max_features=50,
+                        stop_words='english',
+                        ngram_range=(1, 2),
+                        min_df=2,
+                        max_df=0.8
+                    )
                     
-                    # Get average TF-IDF scores
-                    mean_scores = tfidf_matrix.mean(axis=0).A1
-                    keyword_scores = list(zip(feature_names, mean_scores))
-                    keyword_scores.sort(key=lambda x: x[1], reverse=True)
-                    
-                    col1, col2 = st.columns(2)
-                    
-                    with col1:
+                    try:
+                        tfidf_matrix = vectorizer.fit_transform(reviews_text)
+                        feature_names = vectorizer.get_feature_names_out()
+                        
+                        # Get average TF-IDF scores
+                        mean_scores = tfidf_matrix.mean(axis=0).A1
+                        keyword_scores = list(zip(feature_names, mean_scores))
+                        keyword_scores.sort(key=lambda x: x[1], reverse=True)
+
                         # Top keywords by TF-IDF score
                         top_keywords = keyword_scores[:15]
                         keyword_df = pd.DataFrame(top_keywords, columns=['Keyword', 'TF-IDF Score'])
                         
+                        # Sort for display so highest scores are at the top
+                        keyword_df_sorted = keyword_df.sort_values('TF-IDF Score', ascending=True)
+                        
                         fig_keywords = px.bar(
-                            keyword_df,
+                            keyword_df_sorted,
                             x='TF-IDF Score',
                             y='Keyword',
                             orientation='h',
-                            title="Top Keywords by TF-IDF Score",
                             labels={'x': 'TF-IDF Score', 'y': 'Keyword'}
                         )
                         st.plotly_chart(fig_keywords, use_container_width=True)
-                    
-                    with col2:
-                        # Keywords table
-                        st.markdown("**Top 15 Keywords**")
-                        keyword_display_df = keyword_df.copy()
-                        keyword_display_df['TF-IDF Score'] = keyword_display_df['TF-IDF Score'].round(4)
-                        st.dataframe(keyword_display_df, use_container_width=True, hide_index=True)
+                            
+                    except Exception as e:
+                        st.warning(f"TF-IDF analysis failed: {e}")
+                        # Fallback to simple word frequency
+                        all_text = ' '.join(reviews_text).lower()
+                        words = re.findall(r'\b[a-zA-Z]{3,}\b', all_text)
                         
-                except Exception as e:
-                    st.warning(f"TF-IDF analysis failed: {e}")
-                    # Fallback to simple word frequency
-                    all_text = ' '.join(reviews_text).lower()
-                    words = re.findall(r'\b[a-zA-Z]{3,}\b', all_text)
-                    
-                    # Filter out common stop words
-                    stop_words = {'the', 'and', 'was', 'were', 'are', 'is', 'it', 'to', 'of', 'for', 'in', 'on', 'at', 'by', 'with', 'from', 'this', 'that', 'they', 'we', 'you', 'have', 'had', 'has', 'will', 'would', 'could', 'should', 'very', 'really', 'just', 'only', 'also', 'but', 'so', 'as', 'an', 'a'}
-                    filtered_words = [word for word in words if word not in stop_words and len(word) > 3]
-                    
-                    word_counts = Counter(filtered_words).most_common(15)
-                    
-                    if word_counts:
-                        word_df = pd.DataFrame(word_counts, columns=['Word', 'Frequency'])
+                        # Filter out common stop words
+                        stop_words = {'the', 'and', 'was', 'were', 'are', 'is', 'it', 'to', 'of', 'for', 'in', 'on', 'at', 'by', 'with', 'from', 'this', 'that', 'they', 'we', 'you', 'have', 'had', 'has', 'will', 'would', 'could', 'should', 'very', 'really', 'just', 'only', 'also', 'but', 'so', 'as', 'an', 'a'}
+                        filtered_words = [word for word in words if word not in stop_words and len(word) > 3]
                         
-                        fig_words = px.bar(
-                            word_df,
-                            x='Frequency',
-                            y='Word',
-                            orientation='h',
-                            title="Most Frequent Words",
-                            labels={'x': 'Frequency', 'y': 'Word'}
-                        )
-                        st.plotly_chart(fig_words, use_container_width=True)
+                        word_counts = Counter(filtered_words).most_common(15)
                         
-                        st.dataframe(word_df, use_container_width=True, hide_index=True)
-            else:
-                st.info("No review text available for keyword extraction.")
-                
-        except ImportError:
-            st.warning("scikit-learn not available for TF-IDF analysis. Install with: pip install scikit-learn")
-        except Exception as e:
-            st.error(f"Error in keyword extraction: {e}")
-    else:
-        st.info("No review text available for keyword extraction.")
+                        if word_counts:
+                            word_df = pd.DataFrame(word_counts, columns=['Word', 'Frequency'])
+                            
+                            fig_words = px.bar(
+                                word_df,
+                                x='Frequency',
+                                y='Word',
+                                orientation='h',
+                                title="Most Frequent Words",
+                                labels={'x': 'Frequency', 'y': 'Word'}
+                            )
+                            st.plotly_chart(fig_words, use_container_width=True)
+                else:
+                    st.info("No review text available for keyword extraction.")
+                    
+            except ImportError:
+                st.warning("scikit-learn not available for TF-IDF analysis. Install with: pip install scikit-learn")
+            except Exception as e:
+                st.error(f"Error in keyword extraction: {e}")
+        else:
+            st.info("No review text available for keyword extraction.")
     
 
 
@@ -1278,39 +1196,94 @@ def summaries_tab(df):
     
     # Property selection
     available_properties = sorted(df['name'].dropna().unique().tolist())
-    
-    
-    col1, col2 = st.columns([2, 1])
-    
+
+
+    col1, col2, col3 = st.columns([2, 1, 1])
+
     with col1:
         selected_property = st.selectbox(
             "Select Property for Summary",
             available_properties,
             help="Choose a property to generate or view its summary"
         )
-    
+        
+    # Date range filter for summary generation (separate from sidebar filters)
     with col2:
+        if 'review_date' in df.columns and df['review_date'].notna().any():
+            # Convert to datetime if not already
+            df['review_date'] = pd.to_datetime(df['review_date'], errors='coerce')
+            
+            # Get date range for selected property if one is selected, otherwise for all data
+            if selected_property:
+                property_data = df[df['name'] == selected_property]
+                if len(property_data) > 0:
+                    min_date = property_data['review_date'].min().date()
+                    max_date = property_data['review_date'].max().date()
+                else:
+                    min_date = df['review_date'].min().date()
+                    max_date = df['review_date'].max().date()
+            else:
+                min_date = df['review_date'].min().date()
+                max_date = df['review_date'].max().date()
+            
+            # Single date range input
+            date_range = st.date_input(
+                "Date Range",
+                value=(min_date, max_date),
+                min_value=min_date,
+                max_value=max_date,
+                help="Select the date range for reviews to include in the AI summary"
+            )
+            
+            # Extract start and end dates
+            if date_range and len(date_range) == 2:
+                start_date, end_date = date_range
+                # Validate date range
+                if start_date > end_date:
+                    st.error("❌ Start date must be before or equal to end date.")
+                    return
+            else:
+                start_date = None
+                end_date = None
+        else:
+            start_date = None
+            end_date = None
+    
+    with col3:
         generate_button = st.button(
             "Generate Summary", 
             type="primary",
             help="Generate AI-powered summary for the selected property"
         )
     
+
+    
     if selected_property:
         # Filter reviews for selected property
         property_reviews = df[df['name'] == selected_property].copy()
         
+        # Apply date filter if dates are selected
+        if start_date and end_date and 'review_date' in property_reviews.columns:
+            property_reviews = property_reviews[
+                (property_reviews['review_date'].dt.date >= start_date) &
+                (property_reviews['review_date'].dt.date <= end_date)
+            ]
+        
         # Property overview metrics
         st.subheader(f"{selected_property}")
+        
+        # Show date range info if applied
+        if start_date and end_date:
+            st.info(f"📅 Analyzing reviews from {start_date.strftime('%B %d, %Y')} to {end_date.strftime('%B %d, %Y')}")
         
         col1, col2, col3, col4 = st.columns(4)
         
         with col1:
             review_count = len(property_reviews)
-            st.metric("Total Reviews", review_count)
+            st.metric("Reviews in Range", review_count)
         
         with col2:
-            if 'star_rating' in property_reviews.columns:
+            if 'star_rating' in property_reviews.columns and len(property_reviews) > 0:
                 avg_rating = property_reviews['star_rating'].mean()
                 st.metric("Average Rating", f"{avg_rating:.2f}/5.0")
             else:
@@ -1360,7 +1333,9 @@ def summaries_tab(df):
             
             with col1:
                 st.markdown("### ✅ **Strengths**")
-                strengths_text = summary_data.get('strengths', '')
+                strengths_text = summary_data.get('strengths', '') or ''
+                # Ensure it's a string
+                strengths_text = str(strengths_text) if strengths_text is not None else ''
                 if strengths_text and strengths_text.strip():
                     # Parse bullet points
                     strengths_lines = [line.strip() for line in strengths_text.split('\n') if line.strip()]
@@ -1374,7 +1349,9 @@ def summaries_tab(df):
             
             with col2:
                 st.markdown("### ⚠️ **Areas for Improvement**")
-                improvements_text = summary_data.get('improvements', '')
+                improvements_text = summary_data.get('improvements', '') or ''
+                # Ensure it's a string
+                improvements_text = str(improvements_text) if improvements_text is not None else ''
                 if improvements_text and improvements_text.strip():
                     # Parse bullet points
                     improvement_lines = [line.strip() for line in improvements_text.split('\n') if line.strip()]
@@ -1489,6 +1466,17 @@ Important: Only include bullet points that are clearly supported by the reviews.
         # Parse JSON
         result = json.loads(response_content)
         
+        # Ensure strengths and improvements are strings
+        if 'strengths' in result:
+            result['strengths'] = str(result['strengths']) if result['strengths'] is not None else ''
+        else:
+            result['strengths'] = ''
+            
+        if 'improvements' in result:
+            result['improvements'] = str(result['improvements']) if result['improvements'] is not None else ''
+        else:
+            result['improvements'] = ''
+        
         # Add metadata
         result['property_name'] = property_name
         result['review_count'] = len(property_reviews)
@@ -1560,7 +1548,7 @@ def main():
         tags_tab(filtered_df)
     
     with tab5:
-        summaries_tab(filtered_df)
+        summaries_tab(df)  # Pass original df so summaries can apply its own filtering
 
 if __name__ == "__main__":
     main()

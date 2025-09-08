@@ -1,6 +1,18 @@
 """
 Advanced Sentiment Analysis System for Customer Reviews
-Includes sentiment, emotion, aspect-based analysis, clustering, and anomaly detection
+GPU-Optimized for RTX 5080
+
+Features:
+- GPU-accelerated sentiment and emotion analysis
+- Dynamic batch sizing based on GPU memory
+- Memory monitoring and optimization
+- Aspect-based analysis with LLM integration
+- Clustering and anomaly detection
+
+Requirements:
+- CUDA-compatible PyTorch installation
+- Sufficient GPU memory (recommended: 8GB+)
+- For RTX 5080: Optimal performance with 16GB VRAM
 """
 
 import pandas as pd
@@ -9,10 +21,30 @@ import os
 import json
 import time
 import hashlib
-from datetime import datetime, timedelta
+from datetime import datetime
 import warnings
 import joblib
+import torch
 warnings.filterwarnings('ignore')
+
+# GPU Configuration for RTX 5080
+def setup_gpu():
+    """Setup GPU configuration for RTX 5080"""
+    if torch.cuda.is_available():
+        device = torch.device("cuda:0")
+        gpu_name = torch.cuda.get_device_name(0)
+        print(f"✓ GPU detected: {gpu_name}")
+        print(f"✓ CUDA version: {torch.version.cuda}")
+        print(f"✓ GPU memory: {torch.cuda.get_device_properties(0).total_memory / 1024**3:.1f} GB")
+        # Set memory fraction to prevent OOM issues
+        torch.cuda.set_per_process_memory_fraction(0.8)
+        return device
+    else:
+        print("⚠ CUDA not available, using CPU")
+        return torch.device("cpu")
+
+# Initialize GPU
+DEVICE = setup_gpu()
 
 # Configuration
 from config import *
@@ -22,9 +54,9 @@ from transformers import pipeline, AutoTokenizer, AutoModelForSequenceClassifica
 import nltk
 
 # Clustering and Topic Modeling
-from sklearn.feature_extraction.text import TfidfVectorizer, CountVectorizer
+from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.cluster import KMeans, DBSCAN
-from sklearn.decomposition import LatentDirichletAllocation, NMF
+from sklearn.decomposition import LatentDirichletAllocation
 from sklearn.preprocessing import StandardScaler
 from bertopic import BERTopic
 
@@ -39,7 +71,6 @@ except ImportError:
 
 # Anomaly Detection
 from pyod.models.iforest import IForest
-from pyod.models.lof import LOF
 from sklearn.ensemble import IsolationForest
 
 # Visualization
@@ -93,12 +124,16 @@ def setup_directories():
 class AdvancedSentimentAnalyzer:
     """
     Comprehensive sentiment analysis system with multiple approaches
+    GPU-optimized for RTX 5080
     """
     
     def __init__(self, model_cache_dir=None):
         """Initialize all models and analyzers"""
         self.model_cache_dir = Path(model_cache_dir or CACHE_DIR)
         self.model_cache_dir.mkdir(exist_ok=True)
+        
+        # Store device for use throughout the class
+        self.device = DEVICE
         
         # Setup incremental processing
         self.progress_file = PROGRESS_FILE
@@ -153,18 +188,42 @@ class AdvancedSentimentAnalyzer:
             print(f"Warning: Sentiment models failed to load: {e}")
     
     def _init_emotion_models(self):
-        """Initialize emotion detection models"""
+        """Initialize emotion detection models with GPU support and fallback handling"""
         try:
-            # Emotion detection model
-            self.emotion_analyzer = pipeline(
-                "text-classification",
-                model="j-hartmann/emotion-english-distilroberta-base",
-                return_all_scores=True
-            )
+            # Emotion detection model with GPU acceleration
+            device = 0 if torch.cuda.is_available() else -1
             
-            print(" Emotion models loaded")
+            # Try to load with optimized GPU settings
+            try:
+                self.emotion_analyzer = pipeline(
+                    "text-classification",
+                    model="j-hartmann/emotion-english-distilroberta-base",
+                    return_all_scores=True,
+                    device=device,
+                    torch_dtype=torch.float16 if torch.cuda.is_available() else torch.float32,
+                    trust_remote_code=True,
+                    use_safetensors=True
+                )
+                device_info = "GPU" if torch.cuda.is_available() else "CPU"
+                print(f"✓ Emotion models loaded on {device_info}")
+                
+            except Exception as gpu_error:
+                print(f"GPU emotion model failed: {gpu_error}")
+                print("Falling back to CPU-only emotion analysis...")
+                
+                # Fallback to CPU with basic settings
+                self.emotion_analyzer = pipeline(
+                    "text-classification",
+                    model="j-hartmann/emotion-english-distilroberta-base",
+                    return_all_scores=True,
+                    device=-1,  # Force CPU
+                    trust_remote_code=True
+                )
+                print("✓ Emotion models loaded on CPU (fallback)")
+                
         except Exception as e:
             print(f"Warning: Emotion models failed to load: {e}")
+            print("Emotion analysis will be disabled.")
             self.emotion_analyzer = None
     
     def _init_aspect_models(self):
@@ -208,7 +267,7 @@ Respond in JSON format:
             print(f"Warning: Aspect models setup failed: {e}")
     
     def _init_clustering_models(self):
-        """Initialize clustering and topic modeling with BERTopic"""
+        """Initialize clustering and topic modeling with BERTopic and GPU optimization"""
         try:
             # Text vectorizers
             self.tfidf_vectorizer = TfidfVectorizer(
@@ -219,28 +278,116 @@ Respond in JSON format:
                 max_df=0.95
             )
             
-            # BERTopic for better topic modeling
-            self.topic_model = BERTopic(
-                min_topic_size=3,  # Smaller minimum for small datasets
-                nr_topics="auto",  # Let it determine optimal number
-                calculate_probabilities=True,
-                verbose=True
-            )
+            # BERTopic for better topic modeling with GPU support
+            try:
+                # Try GPU-accelerated sentence transformer
+                from sentence_transformers import SentenceTransformer
+                
+                embedding_model = SentenceTransformer('all-MiniLM-L6-v2')
+                if torch.cuda.is_available():
+                    try:
+                        embedding_model = embedding_model.to(DEVICE)
+                        print(f"✓ Sentence transformer moved to GPU")
+                        
+                        self.topic_model = BERTopic(
+                            embedding_model=embedding_model,
+                            min_topic_size=3,
+                            nr_topics="auto",
+                            calculate_probabilities=True,
+                            verbose=True
+                        )
+                        
+                    except Exception as gpu_error:
+                        print(f"GPU sentence transformer failed: {gpu_error}")
+                        print("Using CPU-based sentence transformer...")
+                        
+                        # Fallback to CPU
+                        self.topic_model = BERTopic(
+                            min_topic_size=3,
+                            nr_topics="auto",
+                            calculate_probabilities=True,
+                            verbose=True
+                        )
+                else:
+                    # CPU-only BERTopic
+                    self.topic_model = BERTopic(
+                        embedding_model=embedding_model,
+                        min_topic_size=3,
+                        nr_topics="auto",
+                        calculate_probabilities=True,
+                        verbose=True
+                    )
+                
+            except ImportError:
+                print("Sentence transformers not available, using basic BERTopic...")
+                self.topic_model = BERTopic(
+                    min_topic_size=3,
+                    nr_topics="auto",
+                    calculate_probabilities=True,
+                    verbose=True
+                )
             
-            # Clustering models
-            self.kmeans = KMeans(n_clusters=8, random_state=42)
+            # Clustering models (optimized for larger datasets that benefit from GPU)
+            self.kmeans = KMeans(n_clusters=8, random_state=42, n_init=10)
             self.dbscan = DBSCAN(eps=0.5, min_samples=5)
             
-            # Topic modeling (keep LDA as backup)
+            # Topic modeling (keep LDA as backup) - optimized parameters
             self.lda_model = LatentDirichletAllocation(
                 n_components=10,
                 random_state=42,
-                max_iter=100
+                max_iter=100,
+                learning_method='online',  # More memory efficient
+                batch_size=128
             )
             
-            print(" Clustering models initialized with BERTopic")
+            print("✓ Clustering models initialized with BERTopic")
+            
         except Exception as e:
             print(f"Warning: Clustering models setup failed: {e}")
+            # Fallback to basic BERTopic without custom embedding model
+            try:
+                self.topic_model = BERTopic(
+                    min_topic_size=3,
+                    nr_topics="auto",
+                    calculate_probabilities=True,
+                    verbose=True
+                )
+                print("✓ Fallback clustering models initialized")
+            except Exception as e2:
+                print(f"Warning: Fallback clustering setup also failed: {e2}")
+
+    def monitor_gpu_memory(self):
+        """Monitor GPU memory usage"""
+        if torch.cuda.is_available():
+            allocated = torch.cuda.memory_allocated(0) / 1024**3
+            cached = torch.cuda.memory_reserved(0) / 1024**3
+            total = torch.cuda.get_device_properties(0).total_memory / 1024**3
+            print(f"GPU Memory: {allocated:.1f}GB allocated, {cached:.1f}GB cached, {total:.1f}GB total")
+            
+            # Clear cache if memory usage is high
+            if cached / total > 0.8:
+                torch.cuda.empty_cache()
+                print("✓ GPU cache cleared")
+
+    def optimize_batch_size(self, total_items):
+        """Dynamically optimize batch size based on available GPU memory"""
+        if not torch.cuda.is_available():
+            return min(32, total_items)  # Conservative batch size for CPU
+            
+        # Get available GPU memory
+        total_memory = torch.cuda.get_device_properties(0).total_memory / 1024**3
+        allocated = torch.cuda.memory_allocated(0) / 1024**3
+        available = total_memory - allocated
+        
+        # Estimate batch size based on available memory
+        # Rough estimate: each review needs ~1MB of GPU memory for processing
+        estimated_batch_size = int(available * 1000)  # Convert GB to rough item count
+        
+        # Clamp to reasonable bounds
+        batch_size = max(8, min(estimated_batch_size, 128, total_items))
+        print(f"Optimized batch size: {batch_size} (based on {available:.1f}GB available GPU memory)")
+        
+        return batch_size
 
     def load_processing_progress(self):
         """Load processing progress from file"""
@@ -440,8 +587,16 @@ Respond in JSON format:
     def analyze_sentiment_comprehensive(self, df, save_incremental=True):
         """
         Comprehensive sentiment analysis using LLM-based approaches with incremental saving
+        GPU-optimized for RTX 5080
         """
         print("Starting comprehensive sentiment analysis...")
+        print(f"Processing {len(df)} reviews...")
+        
+        # Monitor initial GPU state
+        self.monitor_gpu_memory()
+        
+        # Optimize batch sizes based on available memory
+        optimal_batch_size = self.optimize_batch_size(len(df))
         
         results = df.copy()
         
@@ -457,15 +612,20 @@ Respond in JSON format:
             print("- LLM analysis disabled, using fallback sentiment analysis...")
             results = self._analyze_fallback_sentiment(results)
         
-        # Emotion analysis
+        # Monitor GPU after LLM analysis
+        self.monitor_gpu_memory()
+        
+        # Emotion analysis with GPU acceleration
         if self.emotion_analyzer:
-            print("- Running emotion analysis...")
+            print("- Running GPU-accelerated emotion analysis...")
             results = self._analyze_emotions(results)
+            self.monitor_gpu_memory()
         
         # Create ensemble sentiment score (now based on LLM + emotions)
         print("- Creating ensemble sentiment scores...")
         results = self._create_ensemble_sentiment(results)
         
+        print(f"✓ Analysis complete for {len(results)} reviews")
         return results
     
     def _extract_star_rating(self, df):
@@ -1084,18 +1244,30 @@ Return JSON format:
 
     
     def _analyze_emotions(self, df):
-        """Emotion analysis beyond basic sentiment"""
+        """GPU-optimized emotion analysis with dynamic batching"""
         try:
             emotions = []
-            batch_size = 16
             
-            for i in tqdm(range(0, len(df), batch_size), desc="Emotion Analysis"):
+            # Use optimized batch size based on GPU memory
+            batch_size = self.optimize_batch_size(len(df))
+            # For emotion analysis, use smaller batches to avoid memory issues
+            batch_size = min(batch_size, 32)
+            
+            print(f"Processing emotions in batches of {batch_size}")
+            
+            for i in tqdm(range(0, len(df), batch_size), desc="GPU Emotion Analysis"):
                 batch = df['public_review'].iloc[i:i+batch_size].tolist()
                 batch_texts = [str(text)[:512] for text in batch]
                 
                 try:
+                    # Process batch on GPU
                     predictions = self.emotion_analyzer(batch_texts)
                     emotions.extend(predictions)
+                    
+                    # Clear GPU cache periodically
+                    if i % (batch_size * 4) == 0:
+                        torch.cuda.empty_cache()
+                        
                 except Exception as e:
                     print(f"Emotion batch failed: {e}")
                     for _ in batch_texts:
@@ -1112,6 +1284,8 @@ Return JSON format:
                     next((score['score'] for score in pred if score['label'] == emotion), 0.0)
                     for pred in emotions
                 ]
+            
+            print(f"✓ Emotion analysis completed for {len(df)} reviews")
                 
         except Exception as e:
             print(f"Emotion analysis failed: {e}")
@@ -1690,6 +1864,28 @@ Return JSON format:
         
         return output_path
 
+    def cleanup_gpu_memory(self):
+        """Clean up GPU memory and reset cache"""
+        if torch.cuda.is_available():
+            print("Cleaning up GPU memory...")
+            torch.cuda.empty_cache()
+            torch.cuda.synchronize()
+            
+            # Get final memory stats
+            allocated = torch.cuda.memory_allocated(0) / 1024**3
+            cached = torch.cuda.memory_reserved(0) / 1024**3
+            total = torch.cuda.get_device_properties(0).total_memory / 1024**3
+            
+            print(f"Final GPU Memory: {allocated:.1f}GB allocated, {cached:.1f}GB cached, {total:.1f}GB total")
+            print("✓ GPU cleanup complete")
+
+    def __del__(self):
+        """Destructor to ensure GPU memory is cleaned up"""
+        try:
+            self.cleanup_gpu_memory()
+        except:
+            pass  # Ignore errors during cleanup
+
 
 
 
@@ -1714,7 +1910,7 @@ try:
     df_date_filtered = df[df['created_at'] >= ('2025-04-01')]
     
     # Specific domains
-    target_domains = ["realjoy_vacations", "village_realty"]
+    target_domains = ["realjoy_vacations", "village_realty", "vacation_rental_pros", "avada_properties", "meredith_lodging_llc", "southern_vr", "30a_seascapes"]
     df_filtered = df_date_filtered[df_date_filtered['domain'].isin(target_domains)]
     
     print(f"Loaded {len(df_filtered)} reviews from target domains")
@@ -1736,22 +1932,14 @@ try:
             print(f"Using {len(df_all_analyzed)} existing analyzed reviews for downstream processing")
             df_limit = df_all_analyzed
     else:
-        # Sort by created_at to process oldest first
-        df_to_process = df_to_process.sort_values('created_at')
-        
-        # For initial testing, limit to a smaller batch
-        # Remove this limitation when ready for full processing
-        if len(df_to_process) > 310:
-            print(f"Limiting processing to last 310 reviews (out of {len(df_to_process)} new reviews)")
-            df_limit = df_to_process.tail(310)
-        else:
-            df_limit = df_to_process
-        
-        print(f"Processing {len(df_limit)} new reviews")
-        
+        # Sort by created_at to process newest first
+        df_to_process = df_to_process.sort_values('created_at', ascending=False)
+
+        print(f"Processing {len(df_to_process)} new reviews")
+
         # Debug: Show what reviews we're working with
         print("Sample reviews to process:")
-        for i, review in enumerate(df_limit['public_review'].head(3)):
+        for i, review in enumerate(df_to_process['public_review'].head(3)):
             print(f"  {i}: {str(review)[:100]}...")
     
 except FileNotFoundError:
@@ -1841,7 +2029,9 @@ else:
 print("\n=== Processing Complete ===")
 print(f"Total processed reviews available: {len(df_limit) if not df_limit.empty else 0}")
 
-
+# Clean up GPU memory after processing
+print("\n=== GPU Cleanup ===")
+analyzer.cleanup_gpu_memory()
 
 # Display final results
 if not df_limit.empty:
@@ -1868,11 +2058,12 @@ if not df_limit.empty:
 else:
     print("No processed data available to display")
 
-
-
 # Glimpse at final dataset
-reviews_with_analysis = pd.read_csv("analysis_results/reviews_with_analysis.csv")
-glimpse(reviews_with_analysis)
-reviews_with_analysis.head()
+try:
+    reviews_with_analysis = pd.read_csv("analysis_results/reviews_with_analysis.csv")
+    glimpse(reviews_with_analysis)
+    reviews_with_analysis.head()
+except Exception as e:
+    print(f"Could not load final results for display: {e}")
 
 

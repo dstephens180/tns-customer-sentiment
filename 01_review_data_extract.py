@@ -20,6 +20,7 @@ sql_host, sql_port = os.environ["TRACK_HOST"], int(os.environ["TRACK_PORT"])
 sql_user, sql_pw   = os.environ["TRACK_USER"], os.environ["TRACK_PASSWORD"]
 
 REVIEWS_OUTPUT_CSV = "00_data/track_customer_reviews.csv"
+NODES_OUTPUT_CSV = "00_data/track_node_details.csv"
 S3_BUCKET  = os.getenv('AWS_BUCKET')
 PROFILE    = os.getenv('AWS_PROFILE')
 
@@ -102,6 +103,7 @@ WITH ranked AS (
       crr.reservation_id,
       crr.unit_id,
       u.name AS name,
+      u.node_id,
       cr.reviewer_id,
       cr.reviewer_role,
       cr.is_public,
@@ -153,6 +155,7 @@ SELECT
     r.reservation_id,
     r.unit_id,
     r.name,
+    r.node_id,
     r.reviewer_id,
     r.reviewer_role,
     r.is_public,
@@ -236,7 +239,7 @@ def find_schemas(bind_port: int) -> list[str]:
     q = """
       SELECT DISTINCT t1.TABLE_SCHEMA
       FROM information_schema.tables t1
-      WHERE t1.TABLE_NAME IN ('channel_reviews', 'channel_reservation_reviews', 'channel_review_ratings', 'units');
+      WHERE t1.TABLE_NAME IN ('channel_reviews', 'channel_reservation_reviews', 'channel_review_ratings', 'units', 'unit_nodes');
     """
     conn = pymysql.connect(
         host="127.0.0.1", 
@@ -283,6 +286,39 @@ def pull_schema(bind_port: int, db: str, last_timestamp=None) -> pd.DataFrame | 
     return None
 
 
+def pull_unit_nodes(bind_port: int, db: str) -> pd.DataFrame | None:
+    """Extract unit_nodes data from a specific database schema"""
+    try:
+        conn = pymysql.connect(
+            host="127.0.0.1", port=bind_port,
+            user=sql_user, password=sql_pw,
+            database=db, connect_timeout=25
+        )
+        
+        query = """
+        SELECT 
+            DATABASE() as domain,
+            id,
+            name as node_name
+        FROM unit_nodes
+        ORDER BY id;
+        """
+        
+        try:
+            return pd.read_sql(query, conn)
+        except pymysql.MySQLError as e:
+            if e.args[0] in (1054, 1146):  # unknown col / table
+                print(f"WARNING  {db:<35} missing unit_nodes table/columns")
+                return None
+            raise                          # real error
+    except Exception as bad:
+        print(f"WARNING  {db:<35} unit_nodes skipped — {bad}")
+    finally:
+        try: conn.close()
+        except: pass
+    return None
+
+
 
 # ── 3 · run everything ─────────────────────────────────────────────
 def extract_reviews(incremental=True):
@@ -300,6 +336,7 @@ def extract_reviews(incremental=True):
         print("Performing full extraction (incremental=False)")
     
     dfs = []
+    node_dfs = []
     with SSHTunnelForwarder(
         (ssh_host, ssh_port),
         ssh_username=ssh_user,
@@ -309,15 +346,24 @@ def extract_reviews(incremental=True):
         set_keepalive=300
     ) as tun:
         schemas = find_schemas(tun.local_bind_port)
-        print(f"-> scanning {len(schemas)} databases for customer reviews\n")
+        print(f"-> scanning {len(schemas)} databases for customer reviews and unit nodes\n")
 
         for db in schemas:
+            # Extract reviews
             df = pull_schema(tun.local_bind_port, db, last_timestamp)
             if df is not None and not df.empty:
                 dfs.append(df)
                 print(f"OK {db:<35} {len(df):5} reviews")
             else:
                 print(f"INFO {db:<35} no new reviews found")
+            
+            # Extract unit_nodes (always full extraction for lookup table)
+            node_df = pull_unit_nodes(tun.local_bind_port, db)
+            if node_df is not None and not node_df.empty:
+                node_dfs.append(node_df)
+                print(f"OK {db:<35} {len(node_df):5} unit_nodes")
+            else:
+                print(f"INFO {db:<35} no unit_nodes found")
 
     if dfs:
         new_reviews = pd.concat(dfs, ignore_index=True)
@@ -336,8 +382,29 @@ def extract_reviews(incremental=True):
             final_df = new_reviews
             print(f"SUCCESS: Saved {len(new_reviews):,} reviews -> {REVIEWS_OUTPUT_CSV}")
         
+        # Process unit_nodes data (always replace as it's a lookup table)
+        if node_dfs:
+            all_nodes = pd.concat(node_dfs, ignore_index=True)
+            # Remove duplicates based on domain and id
+            all_nodes = all_nodes.drop_duplicates(subset=['domain', 'id'], keep='last')
+            all_nodes.to_csv(NODES_OUTPUT_CSV, index=False)
+            print(f"SUCCESS: Saved {len(all_nodes):,} unit_nodes -> {NODES_OUTPUT_CSV}")
+        else:
+            print("INFO: No unit_nodes data found")
+        
         return final_df
     else:
+        # Process unit_nodes data even if no reviews were found
+        if node_dfs:
+            all_nodes = pd.concat(node_dfs, ignore_index=True)
+            # Remove duplicates based on domain and id
+            all_nodes = all_nodes.drop_duplicates(subset=['domain', 'id'], keep='last')
+            
+            # Create data directory if it doesn't exist
+            os.makedirs("00_data", exist_ok=True)
+            all_nodes.to_csv(NODES_OUTPUT_CSV, index=False)
+            print(f"SUCCESS: Saved {len(all_nodes):,} unit_nodes -> {NODES_OUTPUT_CSV}")
+        
         if incremental and last_timestamp:
             print("INFO: No new reviews found since last extraction")
             # Return existing data if available
@@ -483,6 +550,10 @@ if __name__ == "__main__":
             
             # Upload to S3
             upload_to_s3(processed_reviews, REVIEWS_OUTPUT_CSV)
+            
+            # Upload unit_nodes file if it exists
+            if os.path.exists(NODES_OUTPUT_CSV):
+                upload_to_s3(None, NODES_OUTPUT_CSV)  # Pass None since we don't need the dataframe for upload
             
             
             # Create summary ----
